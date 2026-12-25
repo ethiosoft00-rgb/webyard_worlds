@@ -1,14 +1,25 @@
 ﻿
 import express from "express";
 import http from "http";
+import path from "path";
+import { fileURLToPath } from "url";
 import { Server } from "socket.io";
 import { accounts } from "./accounts.js";
 
-const app = express();
+// =====================================
+// FILE PATHS
+// =====================================
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const DIST_PATH = path.resolve(__dirname, "../dist");
 
 // =====================================
 // CONFIGURATION
 // =====================================
+
+const appServer = express();
 
 const PORT = process.env.PORT || 3001;
 const MAX_PLAYERS = 8;
@@ -65,30 +76,45 @@ const TOGETHER = [
 ];
 
 // =====================================
-// EXPRESS SERVER
+// EXPRESS MIDDLEWARE
 // =====================================
-
-const appServer = express();
 
 appServer.use(express.json({ limit: "20kb" }));
 
+// =====================================
+// ACCOUNT ROUTES
+// =====================================
+
 accounts(appServer);
 
-appServer.get("/", (req, res) => {
-  res.json({
+// =====================================
+// BACKEND HEALTH ROUTES
+// =====================================
+
+// Backend status is now available here.
+// The homepage will display the React website.
+
+appServer.get("/api/health", (req, res) => {
+  res.status(200).json({
     name: "WebYard Multiplayer Server",
     status: "running",
     destinations: PLACES.length,
-    maxPlayers: MAX_PLAYERS
+    maxPlayers: MAX_PLAYERS,
+    timestamp: new Date().toISOString()
   });
 });
 
+// Keep the original health endpoint too.
 appServer.get("/health", (req, res) => {
   res.status(200).json({
     status: "healthy",
     timestamp: new Date().toISOString()
   });
 });
+
+// =====================================
+// HTTP SERVER
+// =====================================
 
 const server = http.createServer(appServer);
 
@@ -211,8 +237,6 @@ io.on("connection", socket => {
 
     const key = `${place}:${code}`;
 
-    // Check room capacity before leaving
-    // the user's current room.
     const existingMembers = rooms.get(key);
 
     if (
@@ -552,14 +576,62 @@ io.on("connection", socket => {
 });
 
 // =====================================
+// REACT FRONTEND HOSTING
+// =====================================
+
+// Serve React production files from dist.
+// Vite creates this folder during npm run build.
+
+appServer.use(express.static(DIST_PATH));
+
+// React client-side routing fallback.
+// API requests should not receive index.html.
+
+appServer.get("*", (req, res, next) => {
+  if (
+    req.path === "/api" ||
+    req.path.startsWith("/api/")
+  ) {
+    return res.status(404).json({
+      error: "API endpoint not found"
+    });
+  }
+
+  res.sendFile(
+    path.join(DIST_PATH, "index.html"),
+    err => {
+      if (err) next(err);
+    }
+  );
+});
+
+// =====================================
+// ERROR HANDLER
+// =====================================
+
+appServer.use((err, req, res, next) => {
+  console.error("Server error:", err);
+
+  if (res.headersSent) {
+    return next(err);
+  }
+
+  res.status(500).json({
+    error: "Internal server error"
+  });
+});
+
+// =====================================
 // START SERVER
 // =====================================
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log("--------------------------------");
   console.log("WebYard Multiplayer Server");
+  console.log("React frontend enabled");
   console.log(`Running on port ${PORT}`);
   console.log(`Supported destinations: ${PLACES.length}`);
-  console.log(`http://localhost:${PORT}`);
+  console.log(`Maximum players: ${MAX_PLAYERS}`);
+  console.log(`Frontend folder: ${DIST_PATH}`);
   console.log("--------------------------------");
 });
