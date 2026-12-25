@@ -1,0 +1,459 @@
+﻿
+import express from "express";
+import http from "http";
+import { Server } from "socket.io";
+import { accounts } from "./accounts.js";
+
+const app = express();
+
+app.use(express.json({ limit: "20kb" }));
+accounts(app);
+
+app.get("/", (req, res) => {
+  res.json({
+    name: "WebYard Multiplayer Server",
+    status: "running",
+    destinations: PLACES.length
+  });
+});
+
+const server = http.createServer(app);
+
+const allowedOrigins = [
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+  process.env.CLIENT_URL
+].filter(Boolean);
+
+const io = new Server(server, {
+  cors: {
+    origin: allowedOrigins,
+    methods: ["GET", "POST"]
+  }
+});
+
+const PORT = process.env.PORT || 3001;
+const MAX_PLAYERS = 8;
+
+// ORIGINAL PLACES + ETHIOPIAN + WORLD DESTINATIONS
+const PLACES = [
+  // Original environments
+  "city",
+  "forest",
+  "beach",
+  "park",
+  "pool",
+
+  // Ethiopia
+  "lalibela",
+  "tana",
+  "tana_monastery",
+  "gondar",
+  "axum",
+  "simien",
+  "harar",
+  "sof_omar",
+  "omo",
+  "awash",
+
+  // World destinations
+  "pyramids",
+  "eiffel",
+  "great_wall",
+  "taj_mahal",
+  "grand_canyon",
+  "maldives",
+  "santorini",
+  "machu_picchu",
+  "colosseum",
+  "petra",
+  "mount_fuji",
+  "victoria_falls"
+];
+
+const ACTIONS = [
+  "idle",
+  "walk",
+  "run",
+  "sit",
+  "dance",
+  "wave",
+  "clap",
+  "jump",
+  "bow",
+  "party",
+  "handshake",
+  "hug",
+  "highfive",
+  "kiss",
+  "holdhands",
+  "holdhands2",
+  "work",
+  "swim",
+  "float"
+];
+
+const TOGETHER = [
+  "handshake",
+  "hug",
+  "highfive",
+  "kiss",
+  "holdhands"
+];
+
+const rooms = new Map();
+
+const clean = (value, max = 100) =>
+  typeof value === "string"
+    ? value.trim().slice(0, max)
+    : "";
+
+const getPlayer = socket =>
+  rooms.get(socket.data.room)?.get(socket.id);
+
+function leaveCall(socket) {
+  if (!socket.data.inCall) return;
+
+  socket.data.inCall = false;
+
+  if (socket.data.room) {
+    socket.to(socket.data.room).emit("call-left", socket.id);
+  }
+}
+
+function leaveRoom(socket) {
+  const key = socket.data.room;
+
+  if (!key) return;
+
+  leaveCall(socket);
+
+  const members = rooms.get(key);
+
+  members?.delete(socket.id);
+
+  if (members && members.size === 0) {
+    rooms.delete(key);
+  }
+
+  socket.to(key).emit("player-left", socket.id);
+
+  socket.leave(key);
+
+  socket.data.room = null;
+  socket.data.asks = new Set();
+}
+
+io.on("connection", socket => {
+  console.log("Connected:", socket.id);
+
+  socket.data.room = null;
+  socket.data.inCall = false;
+  socket.data.asks = new Set();
+
+  // JOIN ROOM
+  socket.on("join", (data, reply) => {
+    if (typeof reply !== "function") return;
+
+    const place = data?.place;
+    const code = clean(data?.code, 12).toUpperCase();
+    const name = clean(data?.name, 20);
+
+    if (!PLACES.includes(place) || !code || !name) {
+      return reply({
+        error: "Invalid room information."
+      });
+    }
+
+    if (!/^[A-Z0-9]+$/.test(code)) {
+      return reply({
+        error: "Room code must contain letters or numbers."
+      });
+    }
+
+    leaveRoom(socket);
+
+    const key = `${place}:${code}`;
+
+    let members = rooms.get(key);
+
+    if (!members) {
+      members = new Map();
+      rooms.set(key, members);
+    }
+
+    if (members.size >= MAX_PLAYERS) {
+      if (members.size === 0) rooms.delete(key);
+
+      return reply({
+        error: "This room is full."
+      });
+    }
+
+    const color =
+      /^#[0-9a-f]{6}$/i.test(data.color)
+        ? data.color
+        : "#4169e1";
+
+    const player = {
+      id: socket.id,
+      name,
+      color,
+      x: 0,
+      z: 4,
+      r: 0,
+      a: "idle"
+    };
+
+    socket.join(key);
+
+    socket.data.room = key;
+    socket.data.inCall = false;
+    socket.data.asks = new Set();
+
+    members.set(socket.id, player);
+
+    reply({
+      players: [...members.values()].filter(
+        p => p.id !== socket.id
+      )
+    });
+
+    socket.to(key).emit("player-joined", player);
+
+    console.log(`${name} joined ${key}`);
+  });
+
+  // PLAYER MOVEMENT
+  socket.on("move", data => {
+    const key = socket.data.room;
+    const player = getPlayer(socket);
+
+    if (!key || !player || !data) return;
+
+    if (![data.x, data.z, data.r].every(Number.isFinite)) {
+      return;
+    }
+
+    const clamp = value =>
+      Math.max(-18, Math.min(18, value));
+
+    const action = clean(data.a, 12);
+
+    player.x = clamp(data.x);
+    player.z = clamp(data.z);
+    player.r = data.r;
+
+    player.a = ACTIONS.includes(action)
+      ? action
+      : "idle";
+
+    socket.to(key).emit("player-moved", {
+      ...player
+    });
+  });
+
+  // CHAT
+  socket.on("chat", message => {
+    const key = socket.data.room;
+    const player = getPlayer(socket);
+
+    if (!key || !player) return;
+
+    const now = Date.now();
+
+    if (now - (socket.data.lastChat || 0) < 700) {
+      return;
+    }
+
+    const body = clean(message, 200);
+
+    if (!body) return;
+
+    socket.data.lastChat = now;
+
+    io.to(key).emit("chat", {
+      id: socket.id,
+      name: player.name,
+      body,
+      time: now
+    });
+  });
+
+  // FIND ANOTHER PLAYER IN THE SAME ROOM
+  function getPartner(id) {
+    const other = io.sockets.sockets.get(id);
+
+    if (!other || other === socket) return null;
+
+    if (
+      !socket.data.room ||
+      other.data.room !== socket.data.room
+    ) {
+      return null;
+    }
+
+    return other;
+  }
+
+  // REQUEST A SHARED INTERACTION
+  socket.on("ask", message => {
+    const other = getPartner(message?.to);
+    const action = message?.action;
+
+    if (!other || !TOGETHER.includes(action)) return;
+
+    const player = getPlayer(socket);
+
+    if (!player) return;
+
+    other.data.asks.add(`${socket.id}:${action}`);
+
+    other.emit("asked", {
+      from: socket.id,
+      name: player.name,
+      action
+    });
+
+    console.log(`${player.name} requested ${action}`);
+  });
+
+  // ACCEPT A SHARED INTERACTION
+  socket.on("accept", message => {
+    const other = getPartner(message?.from);
+    const action = message?.action;
+
+    if (!other || !TOGETHER.includes(action)) return;
+
+    const request = `${message.from}:${action}`;
+
+    if (!socket.data.asks.has(request)) return;
+
+    socket.data.asks.delete(request);
+
+    other.emit("together", {
+      with: socket.id,
+      action,
+      mover: true
+    });
+
+    socket.emit("together", {
+      with: other.id,
+      action,
+      mover: false
+    });
+
+    console.log(`Interaction accepted: ${action}`);
+  });
+
+  // JOIN VOICE / VIDEO CALL
+  socket.on("call-join", () => {
+    const key = socket.data.room;
+    const members = rooms.get(key);
+
+    if (!key || !members || socket.data.inCall) return;
+
+    const peers = [...members.keys()].filter(id => {
+      if (id === socket.id) return false;
+
+      const other = io.sockets.sockets.get(id);
+
+      return (
+        other &&
+        other.data.inCall &&
+        other.data.room === key
+      );
+    });
+
+    socket.data.inCall = true;
+
+    // New participant starts WebRTC offers.
+    socket.emit("call-peers", peers);
+
+    console.log(
+      `Call joined: ${socket.id}. Existing participants: ${peers.length}`
+    );
+  });
+
+  socket.on("call-leave", () => {
+    leaveCall(socket);
+  });
+
+  // WEBRTC SIGNALING
+  socket.on("signal", message => {
+    const key = socket.data.room;
+
+    const target = io.sockets.sockets.get(message?.to);
+
+    if (
+      !key ||
+      !socket.data.inCall ||
+      !target?.data.inCall ||
+      target.data.room !== key
+    ) {
+      return;
+    }
+
+    const { description, candidate } = message;
+
+    if (
+      description &&
+      !["offer", "answer", "rollback"].includes(description.type)
+    ) {
+      return;
+    }
+
+    if (!description && !candidate) return;
+
+    target.emit("signal", {
+      from: socket.id,
+      description,
+      candidate
+    });
+  });
+
+  // CELEBRATION
+  socket.on("celebrate", data => {
+    const key = socket.data.room;
+    const player = getPlayer(socket);
+    const now = Date.now();
+
+    if (!key || !player || now - (socket.data.lastParty || 0) < 3000) {
+      return;
+    }
+
+    socket.data.lastParty = now;
+
+    const image =
+      typeof data?.image === "string" &&
+      data.image.startsWith("data:image/jpeg;base64,") &&
+      data.image.length < 600000
+        ? data.image
+        : "";
+
+    io.to(key).emit("celebrate", {
+      name: player.name,
+      mode: clean(data?.mode, 12),
+      title: clean(data?.title, 60),
+      text: clean(data?.text, 200),
+      image
+    });
+  });
+
+  // DISCONNECT
+  socket.on("disconnect", () => {
+    console.log("Disconnected:", socket.id);
+
+    leaveRoom(socket);
+  });
+});
+
+// START SERVER
+server.listen(PORT, () => {
+  console.log("--------------------------------");
+  console.log("WebYard Multiplayer Server");
+  console.log(`Running on port ${PORT}`);
+  console.log(`http://localhost:${PORT}`);
+  console.log(`Supported destinations: ${PLACES.length}`);
+  console.log("--------------------------------");
+});
