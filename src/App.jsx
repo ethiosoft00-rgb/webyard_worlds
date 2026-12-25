@@ -10,7 +10,7 @@ import Scenery from "./Places.jsx";
 import "./App.css";
 
 const SERVER =
-  import.meta.env.VITE_SERVER_URL || "http://localhost:3001";
+  import.meta.env.VITE_SERVER_URL || window.location.origin;
 
 // Each destination has a unique ID.
 // scene is the scenery type currently supported by Places.jsx.
