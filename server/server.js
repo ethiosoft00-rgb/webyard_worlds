@@ -141,17 +141,12 @@ const server = http.createServer(appServer);
 // CORS CONFIGURATION
 // =====================================================
 
+
 const allowedOrigins = [
   "http://localhost:5173",
   "http://127.0.0.1:5173",
-  "http://localhost:5174",
-  "http://127.0.0.1:5174",
   "https://webyard-worlds-3.onrender.com",
-
-  ...(process.env.CLIENT_URL || "")
-    .split(",")
-    .map(url => url.trim()),
-
+  process.env.CLIENT_URL,
   ...(process.env.CLIENT_URLS || "")
     .split(",")
     .map(url => url.trim())
@@ -160,14 +155,12 @@ const allowedOrigins = [
 const io = new Server(server, {
   cors: {
     origin: allowedOrigins,
-    methods: ["GET", "POST"]
+    methods: ["GET", "POST"],
+    credentials: true
   },
-
-  transports: ["websocket", "polling"],
-
-  pingTimeout: 20000,
-  pingInterval: 25000
+  transports: ["websocket", "polling"]
 });
+
 
 // =====================================================
 // MULTIPLAYER STORAGE
