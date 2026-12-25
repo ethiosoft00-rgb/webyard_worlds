@@ -1,5 +1,4 @@
-﻿
-import React, {
+﻿import React, {
   useState,
   useEffect,
   useRef,
@@ -789,8 +788,7 @@ export default function App() {
 
     return peer;
   }, []);
-
-  // ========================================
+    // ========================================
   // JOIN MULTIPLAYER ROOM
   // ========================================
 
@@ -824,10 +822,13 @@ export default function App() {
     setStatus("Connecting to WebYard...");
 
     const socket = io(SERVER, {
-      transports: ["websocket", "polling"],
+      path: "/api/socket-io/socket.io",
+      transports: ["websocket"],
       timeout: 15000,
       reconnection: true,
-      reconnectionAttempts: 5
+      reconnectionAttempts: 5,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 5000
     });
 
     socketRef.current = socket;
@@ -841,6 +842,8 @@ export default function App() {
         place,
         color: "#2878d0"
       });
+
+      console.log("WebYard connected:", socket.id);
     });
 
     socket.on("joined", result => {
