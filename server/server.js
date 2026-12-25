@@ -6,36 +6,13 @@ import { accounts } from "./accounts.js";
 
 const app = express();
 
-app.use(express.json({ limit: "20kb" }));
-accounts(app);
-
-app.get("/", (req, res) => {
-  res.json({
-    name: "WebYard Multiplayer Server",
-    status: "running",
-    destinations: PLACES.length
-  });
-});
-
-const server = http.createServer(app);
-
-const allowedOrigins = [
-  "http://localhost:5173",
-  "http://127.0.0.1:5173",
-  process.env.CLIENT_URL
-].filter(Boolean);
-
-const io = new Server(server, {
-  cors: {
-    origin: allowedOrigins,
-    methods: ["GET", "POST"]
-  }
-});
+// =====================================
+// CONFIGURATION
+// =====================================
 
 const PORT = process.env.PORT || 3001;
 const MAX_PLAYERS = 8;
 
-// ORIGINAL PLACES + ETHIOPIAN + WORLD DESTINATIONS
 const PLACES = [
   // Original environments
   "city",
@@ -72,25 +49,11 @@ const PLACES = [
 ];
 
 const ACTIONS = [
-  "idle",
-  "walk",
-  "run",
-  "sit",
-  "dance",
-  "wave",
-  "clap",
-  "jump",
-  "bow",
-  "party",
-  "handshake",
-  "hug",
-  "highfive",
-  "kiss",
-  "holdhands",
-  "holdhands2",
-  "work",
-  "swim",
-  "float"
+  "idle", "walk", "run", "sit",
+  "dance", "wave", "clap", "jump",
+  "bow", "party", "handshake", "hug",
+  "highfive", "kiss", "holdhands",
+  "holdhands2", "work", "swim", "float"
 ];
 
 const TOGETHER = [
@@ -100,6 +63,59 @@ const TOGETHER = [
   "kiss",
   "holdhands"
 ];
+
+// =====================================
+// EXPRESS SERVER
+// =====================================
+
+const appServer = express();
+
+appServer.use(express.json({ limit: "20kb" }));
+
+accounts(appServer);
+
+appServer.get("/", (req, res) => {
+  res.json({
+    name: "WebYard Multiplayer Server",
+    status: "running",
+    destinations: PLACES.length,
+    maxPlayers: MAX_PLAYERS
+  });
+});
+
+appServer.get("/health", (req, res) => {
+  res.status(200).json({
+    status: "healthy",
+    timestamp: new Date().toISOString()
+  });
+});
+
+const server = http.createServer(appServer);
+
+// =====================================
+// CORS AND SOCKET.IO
+// =====================================
+
+const allowedOrigins = [
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+  process.env.CLIENT_URL,
+  ...(process.env.CLIENT_URLS || "")
+    .split(",")
+    .map(url => url.trim())
+].filter(Boolean);
+
+const io = new Server(server, {
+  cors: {
+    origin: allowedOrigins,
+    methods: ["GET", "POST"]
+  },
+  transports: ["websocket", "polling"]
+});
+
+// =====================================
+// MULTIPLAYER DATA
+// =====================================
 
 const rooms = new Map();
 
@@ -111,15 +127,26 @@ const clean = (value, max = 100) =>
 const getPlayer = socket =>
   rooms.get(socket.data.room)?.get(socket.id);
 
+// =====================================
+// LEAVE VIDEO CALL
+// =====================================
+
 function leaveCall(socket) {
   if (!socket.data.inCall) return;
 
   socket.data.inCall = false;
 
   if (socket.data.room) {
-    socket.to(socket.data.room).emit("call-left", socket.id);
+    socket.to(socket.data.room).emit(
+      "call-left",
+      socket.id
+    );
   }
 }
+
+// =====================================
+// LEAVE ROOM
+// =====================================
 
 function leaveRoom(socket) {
   const key = socket.data.room;
@@ -144,6 +171,10 @@ function leaveRoom(socket) {
   socket.data.asks = new Set();
 }
 
+// =====================================
+// SOCKET CONNECTION
+// =====================================
+
 io.on("connection", socket => {
   console.log("Connected:", socket.id);
 
@@ -151,7 +182,10 @@ io.on("connection", socket => {
   socket.data.inCall = false;
   socket.data.asks = new Set();
 
+  // ===================================
   // JOIN ROOM
+  // ===================================
+
   socket.on("join", (data, reply) => {
     if (typeof reply !== "function") return;
 
@@ -159,7 +193,11 @@ io.on("connection", socket => {
     const code = clean(data?.code, 12).toUpperCase();
     const name = clean(data?.name, 20);
 
-    if (!PLACES.includes(place) || !code || !name) {
+    if (
+      !PLACES.includes(place) ||
+      !code ||
+      !name
+    ) {
       return reply({
         error: "Invalid room information."
       });
@@ -171,9 +209,22 @@ io.on("connection", socket => {
       });
     }
 
-    leaveRoom(socket);
-
     const key = `${place}:${code}`;
+
+    // Check room capacity before leaving
+    // the user's current room.
+    const existingMembers = rooms.get(key);
+
+    if (
+      socket.data.room !== key &&
+      existingMembers?.size >= MAX_PLAYERS
+    ) {
+      return reply({
+        error: "This room is full."
+      });
+    }
+
+    leaveRoom(socket);
 
     let members = rooms.get(key);
 
@@ -182,15 +233,8 @@ io.on("connection", socket => {
       rooms.set(key, members);
     }
 
-    if (members.size >= MAX_PLAYERS) {
-      if (members.size === 0) rooms.delete(key);
-
-      return reply({
-        error: "This room is full."
-      });
-    }
-
     const color =
+      typeof data.color === "string" &&
       /^#[0-9a-f]{6}$/i.test(data.color)
         ? data.color
         : "#4169e1";
@@ -224,14 +268,21 @@ io.on("connection", socket => {
     console.log(`${name} joined ${key}`);
   });
 
+  // ===================================
   // PLAYER MOVEMENT
+  // ===================================
+
   socket.on("move", data => {
     const key = socket.data.room;
     const player = getPlayer(socket);
 
     if (!key || !player || !data) return;
 
-    if (![data.x, data.z, data.r].every(Number.isFinite)) {
+    if (
+      ![data.x, data.z, data.r].every(
+        Number.isFinite
+      )
+    ) {
       return;
     }
 
@@ -253,7 +304,10 @@ io.on("connection", socket => {
     });
   });
 
+  // ===================================
   // CHAT
+  // ===================================
+
   socket.on("chat", message => {
     const key = socket.data.room;
     const player = getPlayer(socket);
@@ -262,7 +316,9 @@ io.on("connection", socket => {
 
     const now = Date.now();
 
-    if (now - (socket.data.lastChat || 0) < 700) {
+    if (
+      now - (socket.data.lastChat || 0) < 700
+    ) {
       return;
     }
 
@@ -280,7 +336,10 @@ io.on("connection", socket => {
     });
   });
 
-  // FIND ANOTHER PLAYER IN THE SAME ROOM
+  // ===================================
+  // FIND ROOM PARTNER
+  // ===================================
+
   function getPartner(id) {
     const other = io.sockets.sockets.get(id);
 
@@ -296,7 +355,10 @@ io.on("connection", socket => {
     return other;
   }
 
-  // REQUEST A SHARED INTERACTION
+  // ===================================
+  // REQUEST INTERACTION
+  // ===================================
+
   socket.on("ask", message => {
     const other = getPartner(message?.to);
     const action = message?.action;
@@ -307,7 +369,9 @@ io.on("connection", socket => {
 
     if (!player) return;
 
-    other.data.asks.add(`${socket.id}:${action}`);
+    other.data.asks.add(
+      `${socket.id}:${action}`
+    );
 
     other.emit("asked", {
       from: socket.id,
@@ -315,17 +379,23 @@ io.on("connection", socket => {
       action
     });
 
-    console.log(`${player.name} requested ${action}`);
+    console.log(
+      `${player.name} requested ${action}`
+    );
   });
 
-  // ACCEPT A SHARED INTERACTION
+  // ===================================
+  // ACCEPT INTERACTION
+  // ===================================
+
   socket.on("accept", message => {
     const other = getPartner(message?.from);
     const action = message?.action;
 
     if (!other || !TOGETHER.includes(action)) return;
 
-    const request = `${message.from}:${action}`;
+    const request =
+      `${message.from}:${action}`;
 
     if (!socket.data.asks.has(request)) return;
 
@@ -343,20 +413,32 @@ io.on("connection", socket => {
       mover: false
     });
 
-    console.log(`Interaction accepted: ${action}`);
+    console.log(
+      `Interaction accepted: ${action}`
+    );
   });
 
-  // JOIN VOICE / VIDEO CALL
+  // ===================================
+  // JOIN VIDEO / VOICE CALL
+  // ===================================
+
   socket.on("call-join", () => {
     const key = socket.data.room;
     const members = rooms.get(key);
 
-    if (!key || !members || socket.data.inCall) return;
+    if (
+      !key ||
+      !members ||
+      socket.data.inCall
+    ) {
+      return;
+    }
 
     const peers = [...members.keys()].filter(id => {
       if (id === socket.id) return false;
 
-      const other = io.sockets.sockets.get(id);
+      const other =
+        io.sockets.sockets.get(id);
 
       return (
         other &&
@@ -367,7 +449,6 @@ io.on("connection", socket => {
 
     socket.data.inCall = true;
 
-    // New participant starts WebRTC offers.
     socket.emit("call-peers", peers);
 
     console.log(
@@ -379,11 +460,15 @@ io.on("connection", socket => {
     leaveCall(socket);
   });
 
+  // ===================================
   // WEBRTC SIGNALING
+  // ===================================
+
   socket.on("signal", message => {
     const key = socket.data.room;
 
-    const target = io.sockets.sockets.get(message?.to);
+    const target =
+      io.sockets.sockets.get(message?.to);
 
     if (
       !key ||
@@ -398,7 +483,9 @@ io.on("connection", socket => {
 
     if (
       description &&
-      !["offer", "answer", "rollback"].includes(description.type)
+      !["offer", "answer", "rollback"].includes(
+        description.type
+      )
     ) {
       return;
     }
@@ -412,13 +499,20 @@ io.on("connection", socket => {
     });
   });
 
+  // ===================================
   // CELEBRATION
+  // ===================================
+
   socket.on("celebrate", data => {
     const key = socket.data.room;
     const player = getPlayer(socket);
     const now = Date.now();
 
-    if (!key || !player || now - (socket.data.lastParty || 0) < 3000) {
+    if (
+      !key ||
+      !player ||
+      now - (socket.data.lastParty || 0) < 3000
+    ) {
       return;
     }
 
@@ -426,7 +520,9 @@ io.on("connection", socket => {
 
     const image =
       typeof data?.image === "string" &&
-      data.image.startsWith("data:image/jpeg;base64,") &&
+      data.image.startsWith(
+        "data:image/jpeg;base64,"
+      ) &&
       data.image.length < 600000
         ? data.image
         : "";
@@ -440,20 +536,30 @@ io.on("connection", socket => {
     });
   });
 
+  // ===================================
   // DISCONNECT
-  socket.on("disconnect", () => {
-    console.log("Disconnected:", socket.id);
+  // ===================================
+
+  socket.on("disconnect", reason => {
+    console.log(
+      "Disconnected:",
+      socket.id,
+      reason
+    );
 
     leaveRoom(socket);
   });
 });
 
+// =====================================
 // START SERVER
-server.listen(PORT, () => {
+// =====================================
+
+server.listen(PORT, "0.0.0.0", () => {
   console.log("--------------------------------");
   console.log("WebYard Multiplayer Server");
   console.log(`Running on port ${PORT}`);
-  console.log(`http://localhost:${PORT}`);
   console.log(`Supported destinations: ${PLACES.length}`);
+  console.log(`http://localhost:${PORT}`);
   console.log("--------------------------------");
 });
