@@ -1,118 +1,215 @@
 
-import { randomUUID } from "node:crypto";
+import { createClient } from "@supabase/supabase-js";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 
-const users = new Map();
+const supabaseUrl = process.env.SUPABASE_URL;
+const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const jwtSecret = process.env.JWT_SECRET;
 
-const SECRET = process.env.JWT_SECRET || "change-this-secret-before-deployment";
+if (!supabaseUrl || !supabaseKey || !jwtSecret) {
+  throw new Error("Missing Supabase or JWT environment variables.");
+}
 
-const clean = (value, max = 50) =>
-  typeof value === "string" ? value.trim().slice(0, max) : "";
+const supabase = createClient(supabaseUrl, supabaseKey, {
+  auth: {
+    autoRefreshToken: false,
+    persistSession: false
+  }
+});
+
+function createToken(user) {
+  return jwt.sign(
+    {
+      id: user.id,
+      username: user.username
+    },
+    jwtSecret,
+    { expiresIn: "7d" }
+  );
+}
+
+export function authenticateToken(req, res, next) {
+  const authorization = req.headers.authorization;
+
+  if (!authorization || !authorization.startsWith("Bearer ")) {
+    return res.status(401).json({
+      success: false,
+      message: "Authentication token is required."
+    });
+  }
+
+  const token = authorization.split(" ")[1];
+
+  try {
+    req.user = jwt.verify(token, jwtSecret);
+    next();
+  } catch {
+    return res.status(401).json({
+      success: false,
+      message: "Invalid or expired token."
+    });
+  }
+}
 
 export function accounts(app) {
-  app.use((req, res, next) => {
-    res.setHeader("Cache-Control", "no-store");
-    next();
-  });
 
+  // REGISTER
   app.post("/api/register", async (req, res) => {
     try {
-      const name = clean(req.body?.name, 20);
-      const email = clean(req.body?.email, 100).toLowerCase();
-      const password = req.body?.password;
+      const { username, password } = req.body;
 
-      if (!name || !email || typeof password !== "string" || password.length < 8) {
+      if (!username || !password) {
         return res.status(400).json({
-          error: "Enter a name, valid email, and password of at least 8 characters."
+          success: false,
+          message: "Username and password are required."
         });
       }
 
-      if (users.has(email)) {
-        return res.status(409).json({ error: "This email is already registered." });
+      const cleanUsername = username.trim();
+
+      if (!/^[a-zA-Z0-9_]{3,30}$/.test(cleanUsername)) {
+        return res.status(400).json({
+          success: false,
+          message: "Username must be 3–30 characters and use letters, numbers or underscores."
+        });
       }
 
-      const hash = await bcrypt.hash(password, 12);
-      const user = {
-        id: randomUUID(),
-        name,
-        email,
-        password: hash,
-        createdAt: Date.now()
-      };
+      if (password.length < 8 || password.length > 72) {
+        return res.status(400).json({
+          success: false,
+          message: "Password must be between 8 and 72 characters."
+        });
+      }
 
-      users.set(email, user);
+      const { data: existingUser, error: searchError } = await supabase
+        .from("webyard_users")
+        .select("id")
+        .ilike("username", cleanUsername)
+        .maybeSingle();
 
-      const token = jwt.sign(
-        { id: user.id, email: user.email, name: user.name },
-        SECRET,
-        { expiresIn: "7d" }
-      );
+      if (searchError) throw searchError;
 
-      res.status(201).json({
-        token,
-        user: { id: user.id, name: user.name, email: user.email }
+      if (existingUser) {
+        return res.status(409).json({
+          success: false,
+          message: "Username is already taken."
+        });
+      }
+
+      const passwordHash = await bcrypt.hash(password, 12);
+
+      const { data: user, error } = await supabase
+        .from("webyard_users")
+        .insert({
+          username: cleanUsername,
+          password_hash: passwordHash
+        })
+        .select("id, username, created_at")
+        .single();
+
+      if (error) {
+        if (error.code === "23505") {
+          return res.status(409).json({
+            success: false,
+            message: "Username is already taken."
+          });
+        }
+        throw error;
+      }
+
+      return res.status(201).json({
+        success: true,
+        message: "Account created successfully.",
+        token: createToken(user),
+        user
       });
+
     } catch (error) {
-      console.error("Registration error:", error);
-      res.status(500).json({ error: "Registration failed." });
+      console.error("Registration error:", error.message);
+      return res.status(500).json({
+        success: false,
+        message: "Registration failed."
+      });
     }
   });
 
+  // LOGIN
   app.post("/api/login", async (req, res) => {
     try {
-      const email = clean(req.body?.email, 100).toLowerCase();
-      const password = req.body?.password;
+      const { username, password } = req.body;
 
-      const user = users.get(email);
-
-      if (!user || typeof password !== "string") {
-        return res.status(401).json({ error: "Incorrect email or password." });
+      if (!username || !password) {
+        return res.status(400).json({
+          success: false,
+          message: "Username and password are required."
+        });
       }
 
-      const valid = await bcrypt.compare(password, user.password);
+      const cleanUsername = username.trim();
 
-      if (!valid) {
-        return res.status(401).json({ error: "Incorrect email or password." });
+      const { data: user, error } = await supabase
+        .from("webyard_users")
+        .select("id, username, password_hash, created_at")
+        .ilike("username", cleanUsername)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      if (!user || !(await bcrypt.compare(password, user.password_hash))) {
+        return res.status(401).json({
+          success: false,
+          message: "Incorrect username or password."
+        });
       }
 
-      const token = jwt.sign(
-        { id: user.id, email: user.email, name: user.name },
-        SECRET,
-        { expiresIn: "7d" }
-      );
-
-      res.json({
-        token,
-        user: { id: user.id, name: user.name, email: user.email }
+      return res.json({
+        success: true,
+        message: "Login successful.",
+        token: createToken(user),
+        user: {
+          id: user.id,
+          username: user.username,
+          created_at: user.created_at
+        }
       });
+
     } catch (error) {
-      console.error("Login error:", error);
-      res.status(500).json({ error: "Login failed." });
+      console.error("Login error:", error.message);
+      return res.status(500).json({
+        success: false,
+        message: "Login failed."
+      });
     }
   });
 
-  app.get("/api/me", (req, res) => {
+  // CURRENT USER
+  app.get("/api/me", authenticateToken, async (req, res) => {
     try {
-      const header = req.headers.authorization || "";
-      const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+      const { data: user, error } = await supabase
+        .from("webyard_users")
+        .select("id, username, created_at")
+        .eq("id", req.user.id)
+        .single();
 
-      if (!token) {
-        return res.status(401).json({ error: "Authentication required." });
+      if (error || !user) {
+        return res.status(404).json({
+          success: false,
+          message: "User account not found."
+        });
       }
 
-      const payload = jwt.verify(token, SECRET);
-      res.json({ user: payload });
-    } catch {
-      res.status(401).json({ error: "Invalid or expired token." });
+      return res.json({
+        success: true,
+        user
+      });
+
+    } catch (error) {
+      console.error("User lookup error:", error.message);
+      return res.status(500).json({
+        success: false,
+        message: "Could not load user account."
+      });
     }
   });
-}
-
-export function verifyUserToken(token) {
-  try {
-    return jwt.verify(token, SECRET);
-  } catch {
-    return null;
-  }
 }
