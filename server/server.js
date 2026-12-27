@@ -68,7 +68,8 @@ const PLACES = [
 // "walk" and "run" are sent by App.jsx while moving
 const ACTIONS = [
   "idle", "walk", "run", "dance", "wave", "clap",
-  "jump", "bow", "party", "sit", "swim", "float"
+  "jump", "bow", "party", "sit", "swim", "float",
+  "spin", "backflip", "cheer", "pushup", "sleep", "sway"
 ];
 
 const rooms = new Map();
