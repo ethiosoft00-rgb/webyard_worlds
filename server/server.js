@@ -1,5 +1,4 @@
-﻿
-import "dotenv/config";
+﻿import "dotenv/config";
 
 import express from "express";
 import http from "node:http";
@@ -16,19 +15,19 @@ const server = http.createServer(app);
 const PORT = Number(process.env.PORT) || 3001;
 const CLIENT_URL = process.env.CLIENT_URL || "http://localhost:5173";
 
+const ALLOWED_ORIGINS = [
+  CLIENT_URL,
+  "http://localhost:5173",
+  "http://localhost:5174"
+];
+
 app.use(express.json({ limit: "1mb" }));
 
 // CORS
 app.use((req, res, next) => {
-  const allowedOrigins = [
-    CLIENT_URL,
-    "http://localhost:5173",
-    "http://localhost:5174"
-  ];
-
   const origin = req.headers.origin;
 
-  if (origin && allowedOrigins.includes(origin)) {
+  if (origin && ALLOWED_ORIGINS.includes(origin)) {
     res.header("Access-Control-Allow-Origin", origin);
   }
 
@@ -54,20 +53,22 @@ app.get("/api/health", (req, res) => {
 // MULTIPLAYER CONFIGURATION
 const MAX_PLAYERS = 8;
 
+// Must match the DESTINATIONS keys in App.jsx
 const PLACES = [
   "city", "forest", "beach", "park", "pool",
-  "lalibela", "lake-tana", "lake-tana-monasteries",
-  "gondar", "axum", "simien-mountains", "harar",
-  "sof-omar-caves", "omo-valley", "awash",
-  "pyramids", "eiffel-tower", "great-wall",
-  "taj-mahal", "grand-canyon", "maldives",
-  "santorini", "machu-picchu", "colosseum",
-  "petra", "mount-fuji", "victoria-falls"
+  "lalibela", "tana", "tana_monastery",
+  "gondar", "axum", "simien", "harar",
+  "sof_omar", "omo", "awash",
+  "pyramids", "eiffel", "great_wall",
+  "taj_mahal", "grand_canyon", "maldives",
+  "santorini", "machu_picchu", "colosseum",
+  "petra", "mount_fuji", "victoria_falls"
 ];
 
+// "walk" and "run" are sent by App.jsx while moving
 const ACTIONS = [
-  "idle", "dance", "wave", "clap", "jump",
-  "bow", "party", "sit", "swim", "float"
+  "idle", "walk", "run", "dance", "wave", "clap",
+  "jump", "bow", "party", "sit", "swim", "float"
 ];
 
 const rooms = new Map();
@@ -90,12 +91,10 @@ function safePlayer(player) {
 
 // SOCKET.IO - NO AUTHENTICATION
 const io = new Server(server, {
+  // Must match the path in App.jsx
+  path: "/api/socket-io/socket.io",
   cors: {
-    origin: [
-      CLIENT_URL,
-      "http://localhost:5173",
-      "http://localhost:5174"
-    ],
+    origin: ALLOWED_ORIGINS,
     methods: ["GET", "POST"]
   },
   maxHttpBufferSize: 1e6
@@ -125,17 +124,16 @@ io.on("connection", (socket) => {
       return;
     }
 
+    if (socket.data.roomKey) {
+      leaveCurrentRoom(socket);
+    }
+
     const roomKey = getRoomKey(place, code);
     const players = getRoomPlayers(roomKey);
 
     if (players.size >= MAX_PLAYERS) {
       socket.emit("room-error", "This room is full.");
-      if (players.size === 0) rooms.delete(roomKey);
       return;
-    }
-
-    if (socket.data.roomKey) {
-      leaveCurrentRoom(socket);
     }
 
     const player = {
@@ -341,8 +339,9 @@ const DIST_PATH = path.resolve(__dirname, "../dist");
 
 app.use(express.static(DIST_PATH));
 
-app.get("*", (req, res, next) => {
-  if (req.path.startsWith("/api/")) return next();
+// Works with both Express 4 and Express 5
+app.use((req, res, next) => {
+  if (req.method !== "GET" || req.path.startsWith("/api/")) return next();
 
   res.sendFile(path.join(DIST_PATH, "index.html"), (error) => {
     if (error) next();
